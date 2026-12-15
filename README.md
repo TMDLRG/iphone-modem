@@ -96,7 +96,8 @@ multi-day stability, voice or video calls, games, and anything that needs UDP.
 
 - **TCP only.** UDP cannot cross Apple's USB link, so UDP-based traffic (QUIC, many games,
   many voice and video calls) does not work. Browsers normally fall back to TCP. DNS is
-  carried over TCP by the bridge.
+  carried over TCP by the bridge. Optional UDP (framed over the USB link) is planned in
+  [docs/plans/UDP-SUPPORT.md](docs/plans/UDP-SUPPORT.md).
 - **The app expires every 7 days** when signed with a free Apple ID; re-install it with
   Sideloadly. Free accounts can have at most 3 sideloaded apps at once.
 - **Windows only** on the PC side, and it needs Apple's USB components (iTunes and Apple
@@ -125,6 +126,7 @@ Details are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [DISCLAIMER.md](
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Error messages and fixes, including USB and Sideloadly problems |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How it works, ports, protocols, safety design, security model |
 | [DISCLAIMER.md](DISCLAIMER.md) | Intended use, risks, warranty and liability |
+| [docs/plans/UDP-SUPPORT.md](docs/plans/UDP-SUPPORT.md) | **Planned, not built:** UDP through Modem behind a `--udp` switch |
 
 ## Repository layout
 
