@@ -59,6 +59,7 @@ Full instructions, with every step and setting, are in **[INSTALL.md](INSTALL.md
 | Action | How |
 |---|---|
 | Start (everything through the phone) | Open Modem on the iPhone, then double-click **`Start Modem.cmd`** (or the desktop icon created by `windows\create-shortcut.ps1`) and approve the administrator prompt. |
+| Start with UDP too (video calls, QUIC, games) | **`Start Modem (with UDP).cmd`**. Needs an app with *Allow UDP*; with an older app UDP just stays off. |
 | Start (browser-type apps only, no admin) | **`Start Modem (proxy only).cmd`**, which sets the Windows proxy. |
 | Stop | Press **Ctrl+C** in the Modem window, or close it. Routes and DNS are restored at once. |
 | Check the phone path, change nothing | `windows\ModemBridge.exe --self-test` |
@@ -90,14 +91,18 @@ network is **IPv6-only** (NAT64). Verified:
   connections (the bridge reports each clearly and changes nothing).
 
 **Not tested:** other iOS versions or carriers, Windows on ARM64, the 7-day re-signing cycle,
-multi-day stability, voice or video calls, games, and anything that needs UDP.
+multi-day stability, voice or video calls, games, and UDP on a real phone (the optional UDP
+support is tested offline and in CI; it is verified on a device at cutover).
 
 ## Limitations
 
-- **TCP only.** UDP cannot cross Apple's USB link, so UDP-based traffic (QUIC, many games,
+- **UDP is optional and new.** Started with `Start Modem (with UDP).cmd` (bridge option
+  `--udp`) and an app with *Allow UDP*, UDP datagrams are framed over the USB link and sent
+  as real UDP over cellular. It is off by default and less tested than TCP; see
+  [docs/plans/UDP-SUPPORT.md](docs/plans/UDP-SUPPORT.md). Without it: **TCP only.** Raw UDP
+  cannot cross Apple's USB link, so UDP-based traffic (QUIC, many games,
   many voice and video calls) does not work. Browsers normally fall back to TCP. DNS is
-  carried over TCP by the bridge. Optional UDP (framed over the USB link) is planned in
-  [docs/plans/UDP-SUPPORT.md](docs/plans/UDP-SUPPORT.md).
+  carried over TCP by the bridge.
 - **The app expires every 7 days** when signed with a free Apple ID; re-install it with
   Sideloadly. Free accounts can have at most 3 sideloaded apps at once.
 - **Windows only** on the PC side, and it needs Apple's USB components (iTunes and Apple
@@ -126,7 +131,8 @@ Details are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [DISCLAIMER.md](
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Error messages and fixes, including USB and Sideloadly problems |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How it works, ports, protocols, safety design, security model |
 | [DISCLAIMER.md](DISCLAIMER.md) | Intended use, risks, warranty and liability |
-| [docs/plans/UDP-SUPPORT.md](docs/plans/UDP-SUPPORT.md) | **Planned, not built:** UDP through Modem behind a `--udp` switch |
+| [docs/plans/UDP-SUPPORT.md](docs/plans/UDP-SUPPORT.md) | Optional UDP (`--udp`): design, risks, tests |
+| [docs/plans/UDP-CUTOVER.md](docs/plans/UDP-CUTOVER.md) | Step-by-step switch-over to the UDP-capable build, with back-out |
 
 ## Repository layout
 
@@ -139,7 +145,8 @@ Details are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [DISCLAIMER.md](
 | `windows/install-prereqs.ps1` | Installs iTunes, Apple Mobile Device Support, iCloud and Sideloadly. |
 | `windows/create-shortcut.ps1`, `windows/Modem.ico` | Creates the desktop icon. |
 | `windows/prove-modem.ps1`, `Prove Modem.cmd` | Byte-counter check of where traffic goes. |
-| `Start Modem.cmd`, `Start Modem (proxy only).cmd` | The two ways to start the PC side. |
+| `Start Modem.cmd`, `Start Modem (with UDP).cmd`, `Start Modem (proxy only).cmd` | The ways to start the PC side. |
+| `windows/tests/udp_harness.py`, `ios/Tests/` | Offline bridge harness and the app's CI tests for UDP. |
 
 ## License
 

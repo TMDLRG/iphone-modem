@@ -1470,7 +1470,7 @@ Options:
     }
 
     /// Answers DNS on 127.0.0.1 by sending each query over TCP through the
-    /// phone. UDP cannot cross the USB link, but DNS over TCP can.
+    /// phone. DNS over TCP works with every app version; it does not depend on --udp.
     sealed class DnsForwarder
     {
         readonly PhoneLink phone;

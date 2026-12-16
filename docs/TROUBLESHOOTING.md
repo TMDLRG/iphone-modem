@@ -87,7 +87,9 @@ Prevention: install, then close Sideloadly; don't leave its helper running.
 | Browsers broke after proxy mode crashed | Start either launcher again, or run `windows\ModemBridge.exe --restore-proxy`. |
 | A leftover `ModemTether` adapter | Close any running bridge window; the adapter goes with tun2socks. If it persists, restart the PC. |
 | IPv6 sites don't work | Full mode routes IPv6 through the phone as well; run `--where` to check both families. Proxy-only mode covers only apps that use the Windows proxy. |
-| UDP-based apps (games, calls) fail | Not supported: UDP can't cross the USB link. |
+| UDP-based apps (games, calls) fail | Start with `Start Modem (with UDP).cmd` and make sure *Allow UDP* is on in the app. Without that, only TCP is carried. |
+| *UDP check: the Modem app on the iPhone does not support UDP yet* | The app is older than the bridge. Install the current app build; TCP keeps working meanwhile. |
+| *Too many UDP sessions (512)* | Something on the PC opened very many UDP flows (P2P software, scanners). They close after 60 s idle; new ones are refused until then. |
 
 ## Rebuilding the bridge
 

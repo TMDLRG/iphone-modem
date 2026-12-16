@@ -94,6 +94,22 @@ The Xcode version comes from the runner image and is not pinned.
 | PC DNS forwarder | `127.0.0.1:53` |
 | Tunnel adapter | `ModemTether`: `198.18.77.1/24` and `fd77:7e7e::1/64` (private ranges) |
 
+## Optional UDP (`--udp`)
+
+The USB link carries streams only, so UDP is framed. With `--udp`, the bridge answers
+tun2socks' SOCKS5 `UDP ASSOCIATE` itself (a UDP socket on `127.0.0.1`) and opens one USB stream
+per association, sending the private SOCKS5 command `0x83`. The app (`UdpRelay.swift`)
+then reads frames `u16 length | atyp | address | u16 port | payload`, sends each payload as a
+real UDP datagram **over cellular only** (NAT64 for IPv4 literals, as for TCP), and frames the
+replies back labelled with the destination exactly as the PC sent it (`UdpFrame.swift`).
+
+- Without `--udp` the bridge's forwarder is the unchanged byte pipe.
+- An app without UDP support, or with *Allow UDP* off, answers `07`: UDP stays off, as before.
+- Limits: 512 associations (bridge and app), 64 destinations per association, 60 s idle
+  timeout (`--udp-idle`, also passed to tun2socks as `--udp-timeout`).
+- Tests: `windows/tests/udp_harness.py` (bridge, offline), `ios/Tests/` (codec and an
+  end-to-end relay test, run in CI on macOS).
+
 ## IPv6-only cellular networks (NAT64)
 
 Some carriers run IPv6-only cellular networks. There, a connection **pinned to the cellular
@@ -164,5 +180,5 @@ indistinguishable from anything else.)
 
 ## Not built (ideas)
 
-UDP (impossible over a stream-only USB link), ICMP, per-application routing, authentication
+ICMP, per-application routing, authentication
 on the phone-side proxy, starting automatically with Windows, and a signed installer.

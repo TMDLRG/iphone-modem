@@ -163,6 +163,13 @@ powershell -ExecutionPolicy Bypass -File .\windows\create-shortcut.ps1
 
 This puts a **Modem** shortcut on your desktop that runs `Start Modem.cmd`.
 
+### Optional: UDP (video calls, QUIC, games)
+
+`Start Modem (with UDP).cmd` starts full mode with `--udp`. It needs the app's *Allow UDP*
+switch on (the default in builds that have it). The bridge prints *UDP check passed* at start;
+with an older app it says so and carries TCP only. Close the window and use `Start Modem.cmd`
+to go back to TCP only.
+
 ### Optional: proxy-only mode
 
 `Start Modem (proxy only).cmd` sets the per-user Windows proxy to the phone instead of routing
