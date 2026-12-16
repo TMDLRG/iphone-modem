@@ -18,3 +18,4 @@ windows/*.exe
 
 # Local build output of the bridge (testing a new version next to the live one)
 /build/
+__pycache__/
