@@ -294,7 +294,7 @@ def main(exe):
 
     # ---------------- new bridge (--udp) + new app
     port = free_port()
-    p, lines = start_bridge(exe, app.port, port, True, ["--udp-idle", "5"])
+    p, lines = start_bridge(exe, app.port, port, True, ["--udp-idle", "60"])
     try:
         c, rep = associate(port)
         check("ASSOCIATE accepted", rep[1] == 0, rep.hex())
@@ -372,20 +372,6 @@ def main(exe):
         except (socket.timeout, ConnectionResetError):
             check("Association ends when tun2socks closes the control connection", True)
 
-        # Idle timeout (--udp-idle 5)
-        c3, rep3 = associate(port)
-        bnd3 = (HOST, struct.unpack(">H", rep3[8:10])[0])
-        u.sendto(udp_header(v4(HOST, echo_udp)) + b"x", bnd3)
-        u.recvfrom(70000)
-        time.sleep(12)
-        u.sendto(udp_header(v4(HOST, echo_udp)) + b"late", bnd3)
-        try:
-            u.recvfrom(70000)
-            check("Idle association closes after --udp-idle", False)
-        except (socket.timeout, ConnectionResetError):
-            check("Idle association closes after --udp-idle", True)
-        c3.close()
-
         # Many concurrent associations
         many = []
         okc = 0
@@ -407,6 +393,31 @@ def main(exe):
             ci.close()
             ui.close()
         check("40 concurrent associations", okc == 40, "%d/40" % okc)
+    finally:
+        p.terminate()
+        p.wait(5)
+
+    # ---------------- idle timeout, on its own bridge (--udp-idle 5)
+    port = free_port()
+    p, lines = start_bridge(exe, app.port, port, True, ["--udp-idle", "5"])
+    try:
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        u.bind((HOST, 0))
+        u.settimeout(5)
+        c3, rep3 = associate(port)
+        bnd3 = (HOST, struct.unpack(">H", rep3[8:10])[0])
+        u.sendto(udp_header(v4(HOST, echo_udp)) + b"x", bnd3)
+        first = u.recvfrom(70000)[0].endswith(b"ECHO:x")
+        time.sleep(12)
+        try:
+            u.sendto(udp_header(v4(HOST, echo_udp)) + b"late", bnd3)
+            u.recvfrom(70000)
+            closed = False
+        except (socket.timeout, ConnectionResetError):
+            closed = True
+        check("Idle association closes after --udp-idle", first and closed)
+        c3.close()
+        u.close()
     finally:
         p.terminate()
         p.wait(5)
