@@ -15,3 +15,6 @@ dist/
 # Windows: downloaded tools and the compiled bridge
 windows/tools/
 windows/*.exe
+
+# Local build output of the bridge (testing a new version next to the live one)
+/build/

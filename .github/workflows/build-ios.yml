@@ -16,6 +16,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test UDP frame codec
+        run: |
+          swiftc -O ios/Modem/UdpFrame.swift ios/Tests/FrameTests/main.swift -o "$RUNNER_TEMP/frametests"
+          "$RUNNER_TEMP/frametests"
+
+      - name: Test proxy server + UDP relay end to end (macOS, loopback)
+        run: |
+          swiftc -O ios/Modem/UdpFrame.swift ios/Modem/UdpRelay.swift ios/Modem/ProxySession.swift \
+            ios/Modem/ProxyServer.swift ios/Modem/Nat64.swift ios/Tests/RelayTests/main.swift \
+            -o "$RUNNER_TEMP/relaytests"
+          "$RUNNER_TEMP/relaytests"
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

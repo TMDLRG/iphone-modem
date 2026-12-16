@@ -13,6 +13,7 @@ final class ProxySession {
     private let log: (String) -> Void
 
     private var upstream: NWConnection?
+    private var udpRelay: UdpRelaySession?
     private var buffer: [UInt8] = []
     private var closed = false
     private var uploadFinished = false
@@ -155,8 +156,14 @@ final class ProxySession {
                 }
                 let portValue = UInt16(request[total - 2]) << 8 | UInt16(request[total - 1])
 
+                if command == UdpRelaySession.command {
+                    // The PC bridge (--udp) asks for a framed UDP stream (UdpRelay.swift).
+                    self.startUdpRelay()
+                    return
+                }
                 guard command == 0x01 else {
-                    // Only CONNECT. UDP can't travel over the USB link anyway.
+                    // Only CONNECT, plus the private UDP command above. Standard UDP
+                    // ASSOCIATE needs a UDP socket on the PC, so the bridge handles it.
                     self.socksFail(0x07)
                     return
                 }
@@ -176,6 +183,31 @@ final class ProxySession {
                 }
             }
         }
+    }
+
+    private func startUdpRelay() {
+        requestReceived = true
+        guard UdpRelaySession.isEnabled else {
+            socksFail(0x07) // "Allow UDP" is off: answer like an app without UDP support
+            return
+        }
+        guard stats.snapshot().udpSessions < UdpRelaySession.maxSessions else {
+            log("UDP: too many UDP sessions; refusing a new one.")
+            socksFail(0x01)
+            return
+        }
+        let relay = UdpRelaySession(client: client, queue: queue, stats: stats, log: log, leftover: buffer)
+        buffer.removeAll()
+        udpRelay = relay
+        relay.onClose = { [weak self] in self?.close() }
+        client.send(content: Data([0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]), completion: .contentProcessed { [weak self] error in
+            guard let self = self, !self.closed else { return }
+            if error != nil {
+                self.close()
+            } else {
+                relay.start()
+            }
+        })
     }
 
     private func socksFail(_ code: UInt8) {
@@ -551,6 +583,8 @@ final class ProxySession {
         client.cancel()
         upstream?.cancel()
         upstream = nil
+        udpRelay?.cancel()
+        udpRelay = nil
         let callback = onClose
         onClose = nil
         callback?()

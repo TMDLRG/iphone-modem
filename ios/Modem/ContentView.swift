@@ -43,15 +43,17 @@ struct ContentView: View {
                 Section(header: Text("Traffic")) {
                     row("Open connections", "\(controller.stats.activeSessions)")
                     row("Requests", "\(controller.stats.totalRequests)")
+                    row("UDP sessions", "\(controller.stats.udpSessions)")
                     row("Uploaded", bytes(controller.stats.bytesUp))
                     row("Downloaded", bytes(controller.stats.bytesDown))
                 }
 
                 Section(
                     header: Text("Options"),
-                    footer: Text("Keep running when locked plays silent audio so iOS keeps Modem running while the screen is locked or you use other apps; if you turn it off, the screen stays on while tethering. A phone call interrupts that audio, so Keep running during calls also uses iOS location services as a reason to stay alive. It asks for the lowest-accuracy location and throws away every location it receives; nothing is stored or sent.")
+                    footer: Text("Allow UDP carries video calls, QUIC and games for a PC bridge started with --udp (over cellular only); it does nothing otherwise. Keep running when locked plays silent audio so iOS keeps Modem running while the screen is locked or you use other apps; if you turn it off, the screen stays on while tethering. A phone call interrupts that audio, so Keep running during calls also uses iOS location services as a reason to stay alive. It asks for the lowest-accuracy location and throws away every location it receives; nothing is stored or sent.")
                 ) {
                     Toggle("Keep running when locked", isOn: $controller.keepRunningInBackground)
+                    Toggle("Allow UDP", isOn: $controller.allowUdp)
                     Toggle("Keep running during calls", isOn: $controller.keepRunningDuringCalls)
                     if controller.keepRunningDuringCalls {
                         Text(callKeepAliveText)

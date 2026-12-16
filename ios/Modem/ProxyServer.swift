@@ -8,6 +8,7 @@ final class ProxyStats {
         var bytesDown: UInt64 = 0
         var activeSessions = 0
         var totalRequests = 0
+        var udpSessions = 0
     }
 
     private let lock = NSLock()
@@ -27,6 +28,14 @@ final class ProxyStats {
 
     func sessionClosed() {
         lock.lock(); value.activeSessions -= 1; lock.unlock()
+    }
+
+    func udpOpened() {
+        lock.lock(); value.udpSessions += 1; lock.unlock()
+    }
+
+    func udpClosed() {
+        lock.lock(); value.udpSessions -= 1; lock.unlock()
     }
 
     func requestStarted() {

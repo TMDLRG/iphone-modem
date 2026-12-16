@@ -48,6 +48,8 @@ namespace ModemBridge
         public bool RestoreProxy;
         public bool SelfTest;                   // check the phone path, change nothing, exit
         public bool Where;                      // show which connection Windows uses, exit
+        public bool Udp;                        // carry UDP through the phone (needs an app that supports it)
+        public int UdpIdleSeconds = 60;         // close a UDP association after this long without traffic
     }
 
     static class Program
@@ -148,6 +150,7 @@ namespace ModemBridge
                     return 1;
                 }
                 Log.Ok("Self-test passed: the PC can reach the internet through the iPhone's cellular data. Nothing was changed.");
+                if (Opt.Udp) ReportUdpCheck(phone);
                 return 0;
             }
 
@@ -179,6 +182,7 @@ namespace ModemBridge
                 }
                 Log.Ok("Safety check passed: DNS and a web request work through the phone.");
             }
+            if (Opt.Udp) ReportUdpCheck(phone); // informational only: TCP keeps working either way
 
             if (Opt.Mode == "full")
             {
@@ -230,6 +234,15 @@ namespace ModemBridge
             }
         }
 
+        static void ReportUdpCheck(PhoneLink phone)
+        {
+            string udpProblem = UdpAssociation.SelfTest(phone);
+            if (udpProblem == null)
+                Log.Ok("UDP check passed: a DNS query sent as UDP through the phone was answered. UDP is on.");
+            else
+                Log.Warn("UDP check: " + udpProblem + " TCP is not affected.");
+        }
+
         static bool WaitForPhone(PhoneLink phone)
         {
             string last = null;
@@ -279,6 +292,11 @@ namespace ModemBridge
                     Fmt.Bytes(Interlocked.Read(ref Stats.Up)),
                     Fmt.Bytes(Interlocked.Read(ref Stats.Down)),
                     Interlocked.Read(ref Stats.DnsAnswers));
+                if (Opt.Udp)
+                    line += string.Format(CultureInfo.InvariantCulture, " | UDP sessions {0}, sent {1}, received {2}",
+                        Thread.VolatileRead(ref Stats.UdpActive),
+                        Fmt.Bytes(Interlocked.Read(ref Stats.UdpUp)),
+                        Fmt.Bytes(Interlocked.Read(ref Stats.UdpDown)));
                 if (line != lastLine)
                 {
                     Log.Info(line);
@@ -378,6 +396,11 @@ namespace ModemBridge
                     case "--restore-proxy": o.RestoreProxy = true; break;
                     case "--self-test": o.SelfTest = true; break;
                     case "--where": o.Where = true; break;
+                    case "--udp": o.Udp = true; break;
+                    case "--udp-idle":
+                        o.UdpIdleSeconds = ParsePort(Next(args, ref i)); // 1..65535 seconds
+                        if (o.UdpIdleSeconds < 5) throw new ArgumentException("--udp-idle must be at least 5 seconds.");
+                        break;
                     case "-h":
                     case "--help":
                     case "/?":
@@ -446,6 +469,10 @@ Options:
                        nothing, and exit (0 = works)
   --where              Show which connection Windows sends internet traffic
                        through right now, change nothing, and exit
+  --udp                Also carry UDP (video calls, QUIC, games) through the
+                       phone. Needs a Modem app with UDP support; an older
+                       app simply keeps UDP off. Off by default.
+  --udp-idle N         Seconds before an idle UDP association closes (default 60)
   --restore-proxy      Put back the Windows proxy setting saved by proxy mode
   --no-elevate         Fail instead of asking for admin rights
 ");
@@ -917,6 +944,9 @@ Options:
         public static long Up;
         public static long Down;
         public static long DnsAnswers;
+        public static int UdpActive;
+        public static long UdpUp;
+        public static long UdpDown;
     }
 
     static class Net
@@ -932,6 +962,19 @@ Options:
                 offset += n;
             }
             return buffer;
+        }
+
+        /// Fills buffer[0..count) from the stream. False if the stream ended first.
+        public static async Task<bool> ReadExactAsync(Stream s, byte[] buffer, int count)
+        {
+            int offset = 0;
+            while (offset < count)
+            {
+                int n = await s.ReadAsync(buffer, offset, count - offset).ConfigureAwait(false);
+                if (n <= 0) return false;
+                offset += n;
+            }
+            return true;
         }
 
         public static void SendAll(Socket s, byte[] data)
@@ -1035,6 +1078,11 @@ Options:
 
         async Task Handle(Socket client)
         {
+            if (Program.Opt.Udp)
+            {
+                await HandleSocksAware(client).ConfigureAwait(false);
+                return;
+            }
             Socket remote;
             try
             {
@@ -1048,10 +1096,335 @@ Options:
             }
             await Net.Relay(client, remote).ConfigureAwait(false);
         }
+
+        /// Used only with --udp. Looks at the SOCKS5 request so UDP ASSOCIATE can be
+        /// handled here; everything else reaches the phone byte for byte, as without --udp.
+        async Task HandleSocksAware(Socket client)
+        {
+            Socket remote = null;
+            bool handedOff = false;
+            try
+            {
+                client.ReceiveTimeout = 30000;
+                byte[] first = Net.ReadExact(client, 1);
+                remote = phone.Open();
+                remote.ReceiveTimeout = 30000;
+                if (first[0] != 5)
+                {
+                    // HTTP proxy client (or anything else): plain pipe, as without --udp.
+                    Net.SendAll(remote, first);
+                    client.ReceiveTimeout = 0;
+                    remote.ReceiveTimeout = 0;
+                    handedOff = true;
+                    await Net.Relay(client, remote).ConfigureAwait(false);
+                    return;
+                }
+
+                // Greeting: pass it to the phone and its answer back.
+                byte[] count = Net.ReadExact(client, 1);
+                byte[] methods = Net.ReadExact(client, count[0]);
+                var greeting = new byte[2 + methods.Length];
+                greeting[0] = 5; greeting[1] = count[0];
+                Buffer.BlockCopy(methods, 0, greeting, 2, methods.Length);
+                Net.SendAll(remote, greeting);
+                byte[] chosen = Net.ReadExact(remote, 2);
+                Net.SendAll(client, chosen);
+                if (chosen[1] != 0) return;
+
+                byte[] request = Socks.ReadRequest(client);
+                if (request[1] != 3)
+                {
+                    // CONNECT (or anything but UDP ASSOCIATE): the phone handles it.
+                    Net.SendAll(remote, request);
+                    client.ReceiveTimeout = 0;
+                    remote.ReceiveTimeout = 0;
+                    handedOff = true;
+                    await Net.Relay(client, remote).ConfigureAwait(false);
+                    return;
+                }
+
+                // UDP ASSOCIATE: ask the phone for a framed UDP stream on this same connection.
+                if (Thread.VolatileRead(ref Stats.UdpActive) >= UdpAssociation.MaxActive)
+                {
+                    Log.Throttled("udp-cap", "Too many UDP sessions (" + UdpAssociation.MaxActive + "); refusing new ones until some close.");
+                    Net.SendAll(client, Socks.Reply(1));
+                    return;
+                }
+                byte rep = Socks.RequestUdpStream(remote);
+                if (rep != 0)
+                {
+                    if (rep == 7)
+                        Log.Throttled("udp-old-app", "The Modem app on the iPhone does not support UDP yet (update the app). UDP stays off; TCP is not affected.");
+                    Net.SendAll(client, Socks.Reply(rep));
+                    return;
+                }
+                client.ReceiveTimeout = 0;
+                remote.ReceiveTimeout = 0;
+                handedOff = true;
+                await new UdpAssociation(client, remote, Program.Opt.UdpIdleSeconds).Run().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                if (remote == null)
+                    Log.Throttled("forward", "Could not open a connection to the phone: " + PhoneLink.Explain(ex));
+            }
+            finally
+            {
+                if (!handedOff)
+                {
+                    Net.Close(client);
+                    Net.Close(remote);
+                }
+            }
+        }
+    }
+
+    /// One SOCKS5 UDP association (from tun2socks), carried to the phone as
+    /// length-framed datagrams on a single USB stream. Frame, both directions:
+    ///   u16 length | atyp | address | u16 port | payload
+    /// PC to phone: destination. Phone to PC: the same destination, as the reply's source.
+    sealed class UdpAssociation
+    {
+        public const int MaxActive = 512;
+        const int MaxFrame = 65535;
+        readonly Socket control;
+        readonly Socket phone;
+        readonly UdpClient udp;
+        readonly int idleSeconds;
+        IPEndPoint peer;
+        long lastActivity;
+
+        public UdpAssociation(Socket control, Socket phone, int idleSeconds)
+        {
+            this.control = control;
+            this.phone = phone;
+            this.idleSeconds = idleSeconds;
+            udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            const int SIO_UDP_CONNRESET = -1744830452;
+            try { udp.Client.IOControl(SIO_UDP_CONNRESET, new byte[] { 0, 0, 0, 0 }, null); } catch { }
+        }
+
+        public async Task Run()
+        {
+            Interlocked.Increment(ref Stats.UdpActive);
+            try
+            {
+                int port = ((IPEndPoint)udp.Client.LocalEndPoint).Port;
+                Net.SendAll(control, new byte[] { 5, 0, 0, 1, 127, 0, 0, 1, (byte)(port >> 8), (byte)(port & 0xFF) });
+                Touch();
+                await Task.WhenAny(Uplink(), Downlink(), WatchControl(), WatchIdle()).ConfigureAwait(false);
+            }
+            catch { }
+            finally
+            {
+                try { udp.Close(); } catch { }
+                Net.Close(phone);
+                Net.Close(control);
+                Interlocked.Decrement(ref Stats.UdpActive);
+            }
+        }
+
+        void Touch() { Interlocked.Exchange(ref lastActivity, DateTime.UtcNow.Ticks); }
+
+        /// tun2socks -> phone. Datagram = RSV RSV FRAG ATYP ADDR PORT DATA.
+        async Task Uplink()
+        {
+            var output = new NetworkStream(phone, false);
+            try
+            {
+                while (true)
+                {
+                    UdpReceiveResult got = await udp.ReceiveAsync().ConfigureAwait(false);
+                    var from = got.RemoteEndPoint;
+                    if (!IPAddress.IsLoopback(from.Address)) continue;
+                    if (peer == null) peer = from;
+                    else if (!peer.Equals(from)) continue;
+                    byte[] d = got.Buffer;
+                    if (d.Length < 4 || d[2] != 0) continue; // fragments are not supported
+                    int addrLen = Socks.AddressLength(d, 3);
+                    if (addrLen < 0 || 3 + addrLen > d.Length) continue;
+                    int bodyLen = d.Length - 3; // atyp+addr+port+payload
+                    if (bodyLen > MaxFrame) continue;
+                    var frame = new byte[2 + bodyLen];
+                    frame[0] = (byte)(bodyLen >> 8);
+                    frame[1] = (byte)(bodyLen & 0xFF);
+                    Buffer.BlockCopy(d, 3, frame, 2, bodyLen);
+                    await output.WriteAsync(frame, 0, frame.Length).ConfigureAwait(false);
+                    Interlocked.Add(ref Stats.UdpUp, d.Length - 3 - addrLen);
+                    Touch();
+                }
+            }
+            catch { }
+        }
+
+        /// phone -> tun2socks.
+        async Task Downlink()
+        {
+            var input = new NetworkStream(phone, false);
+            try
+            {
+                var head = new byte[2];
+                while (true)
+                {
+                    if (!await Net.ReadExactAsync(input, head, 2).ConfigureAwait(false)) return;
+                    int len = (head[0] << 8) | head[1];
+                    if (len < 1) return;
+                    var body = new byte[len];
+                    if (!await Net.ReadExactAsync(input, body, len).ConfigureAwait(false)) return;
+                    int addrLen = Socks.AddressLength(body, 0);
+                    if (addrLen < 0 || addrLen > len) return; // malformed: end the association
+                    var target = peer;
+                    if (target == null) continue;
+                    var datagram = new byte[3 + len];
+                    Buffer.BlockCopy(body, 0, datagram, 3, len);
+                    await udp.SendAsync(datagram, datagram.Length, target).ConfigureAwait(false);
+                    Interlocked.Add(ref Stats.UdpDown, len - addrLen);
+                    Touch();
+                }
+            }
+            catch { }
+        }
+
+        /// tun2socks closes its TCP control connection when it is done with the session.
+        async Task WatchControl()
+        {
+            var input = new NetworkStream(control, false);
+            var sink = new byte[256];
+            try
+            {
+                while (await input.ReadAsync(sink, 0, sink.Length).ConfigureAwait(false) > 0) { }
+            }
+            catch { }
+        }
+
+        async Task WatchIdle()
+        {
+            while (true)
+            {
+                await Task.Delay(5000).ConfigureAwait(false);
+                long idle = DateTime.UtcNow.Ticks - Interlocked.Read(ref lastActivity);
+                if (idle > TimeSpan.FromSeconds(idleSeconds).Ticks) return;
+            }
+        }
+
+        /// Sends one DNS query as UDP through the phone. Returns null on success.
+        public static string SelfTest(PhoneLink phoneLink)
+        {
+            Socket s = null;
+            try
+            {
+                s = phoneLink.Open();
+                s.ReceiveTimeout = 10000;
+                s.SendTimeout = 10000;
+                Net.SendAll(s, new byte[] { 5, 1, 0 });
+                byte[] hello = Net.ReadExact(s, 2);
+                if (hello[0] != 5 || hello[1] != 0) return "the phone refused the proxy handshake.";
+                byte rep = Socks.RequestUdpStream(s);
+                if (rep == 7) return "the Modem app on the iPhone does not support UDP yet (update the app); UDP stays off.";
+                if (rep != 0) return "the phone refused UDP (SOCKS error " + rep + ").";
+
+                // A query for www.msftconnecttest.com A, sent to 1.1.1.1:53.
+                var q = new List<byte> { 0x4D, 0x42, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0 };
+                foreach (var label in "www.msftconnecttest.com".Split('.'))
+                {
+                    q.Add((byte)label.Length);
+                    q.AddRange(Encoding.ASCII.GetBytes(label));
+                }
+                q.AddRange(new byte[] { 0, 0, 1, 0, 1 });
+                var body = new List<byte> { 1, 1, 1, 1, 1, 0, 53 };
+                body.AddRange(q);
+                var frame = new List<byte> { (byte)(body.Count >> 8), (byte)(body.Count & 0xFF) };
+                frame.AddRange(body);
+                Net.SendAll(s, frame.ToArray());
+
+                byte[] head = Net.ReadExact(s, 2);
+                int len = (head[0] << 8) | head[1];
+                byte[] reply = Net.ReadExact(s, len);
+                int addrLen = Socks.AddressLength(reply, 0);
+                if (addrLen < 0 || len < addrLen + 12) return "the phone sent a malformed UDP reply.";
+                if (reply[addrLen] != 0x4D || reply[addrLen + 1] != 0x42) return "the UDP reply did not match the query.";
+                if ((reply[addrLen + 3] & 0x0F) != 0) return "the DNS server answered with an error.";
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return "no UDP answer through the phone (" + PhoneLink.Explain(ex) + ").";
+            }
+            finally
+            {
+                Net.Close(s);
+            }
+        }
     }
 
     static class Socks
     {
+        /// Private command understood by Modem apps with UDP support: switch this
+        /// stream to length-framed UDP datagrams. Older apps answer 07.
+        public const byte CmdUdpStream = 0x83;
+
+        /// Reads one SOCKS5 request (VER CMD RSV ATYP ADDR PORT) and returns its bytes.
+        public static byte[] ReadRequest(Socket s)
+        {
+            byte[] head = Net.ReadExact(s, 4);
+            if (head[0] != 5) throw new IOException("not a SOCKS5 request");
+            int rest;
+            byte[] extra = null;
+            switch (head[3])
+            {
+                case 1: rest = 4 + 2; break;
+                case 4: rest = 16 + 2; break;
+                case 3: extra = Net.ReadExact(s, 1); rest = extra[0] + 2; break;
+                default: throw new IOException("bad SOCKS5 address type");
+            }
+            byte[] tail = Net.ReadExact(s, rest);
+            var all = new List<byte>(head);
+            if (extra != null) all.AddRange(extra);
+            all.AddRange(tail);
+            return all.ToArray();
+        }
+
+        public static byte[] Reply(byte code)
+        {
+            return new byte[] { 5, code, 0, 1, 0, 0, 0, 0, 0, 0 };
+        }
+
+        /// After the greeting: asks the phone to turn this stream into a UDP stream.
+        /// Returns the SOCKS reply code (0 = success, 7 = app too old for UDP).
+        public static byte RequestUdpStream(Socket s)
+        {
+            Net.SendAll(s, new byte[] { 5, CmdUdpStream, 0, 1, 0, 0, 0, 0, 0, 0 });
+            byte[] head = Net.ReadExact(s, 4);
+            int rest;
+            switch (head[3])
+            {
+                case 1: rest = 4 + 2; break;
+                case 4: rest = 16 + 2; break;
+                case 3: rest = Net.ReadExact(s, 1)[0] + 2; break;
+                default: return head[1] == 0 ? (byte)1 : head[1];
+            }
+            Net.ReadExact(s, rest);
+            return head[1];
+        }
+
+        /// Length of ATYP + ADDRESS + PORT starting at offset, or -1 if malformed or truncated.
+        public static int AddressLength(byte[] b, int offset)
+        {
+            if (offset >= b.Length) return -1;
+            int n;
+            switch (b[offset])
+            {
+                case 1: n = 1 + 4 + 2; break;
+                case 4: n = 1 + 16 + 2; break;
+                case 3:
+                    if (offset + 1 >= b.Length) return -1;
+                    n = 1 + 1 + b[offset + 1] + 2;
+                    break;
+                default: return -1;
+            }
+            return offset + n <= b.Length ? n : -1;
+        }
+
         /// SOCKS5 CONNECT on an already-open stream to the phone.
         public static void Connect(Socket s, string host, int port)
         {
@@ -1301,7 +1674,8 @@ Options:
                 Log.Warn("A " + AdapterName + " adapter already exists; another copy of Modem Bridge may be running.");
 
             var psi = new ProcessStartInfo(exe,
-                "--device " + AdapterName + " --proxy socks5://127.0.0.1:" + opt.LocalPort + " --loglevel error");
+                "--device " + AdapterName + " --proxy socks5://127.0.0.1:" + opt.LocalPort + " --loglevel error"
+                + (opt.Udp ? " --udp-timeout " + opt.UdpIdleSeconds + "s" : ""));
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             psi.RedirectStandardOutput = true;

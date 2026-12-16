@@ -1,7 +1,25 @@
 # Build plan: UDP support behind a switch
 
-**Status:** planned, not started. Written 2026-12-15. Nothing in this file is implemented yet.
-**Owner of the decision:** the repository owner. Build only when asked.
+**Status:** built on branch `udp-support` (2026-12-16), tested offline and in CI; **not yet cut
+over**. See the cutover runbook: [UDP-CUTOVER.md](UDP-CUTOVER.md).
+**Owner of the decision:** the repository owner.
+
+## Review and derisking (2026-12-16)
+
+Findings from reviewing this plan against the code, and what was changed because of them:
+
+| # | Risk | Decision |
+|---|---|---|
+| R1 | The bridge's `Forwarder` is a blind byte pipe; making it parse SOCKS could break the hot TCP path or the HTTP-proxy clients that share port 1080. | Without `--udp` the pipe is **unchanged**. With `--udp` the bridge only inspects the SOCKS request: first byte not `05` (HTTP proxy) is passed through verbatim; `CONNECT` bytes are forwarded verbatim to the phone; only `UDP ASSOCIATE` is handled locally. |
+| R2 | A new bridge with an old app, or the reverse, must not break anything. | Capability is negotiated per association with the private command `0x83`. An old app answers `07` (command not supported); the bridge passes `07` to tun2socks, which is exactly today's behaviour. The app's switch defaults on but is inert until a bridge sends `0x83`. |
+| R3 | tun2socks v2.7.0 behaviour. | Checked: it opens one TCP control connection per UDP session, sends `UDP ASSOCIATE` with `0.0.0.0:0`, sends SOCKS5-UDP datagrams to the returned address from a local UDP socket, and treats the control connection closing as the end. It has `--udp-timeout`. The bridge replies with `127.0.0.1:<port>`. |
+| R4 | Reply addresses: tun2socks must map replies to the right flow. | The phone labels every reply with the **destination exactly as the PC sent it** (not the NAT64-synthesised address). |
+| R5 | IPv6-only carrier: UDP to IPv4 literals fails like TCP did. | Same NAT64 rule as TCP: synthesise when known to be needed, otherwise try IPv4 and switch to the synthesised address on a no-route error. |
+| R6 | Resource blow-up (one association per UDP flow; P2P apps open thousands). | Caps: phone 512 associations and 64 destinations per association; bridge 512 associations; idle timeout 60 s everywhere (`--udp-timeout 60s`). Over the cap the request is refused (tun2socks then fails that flow, as today). |
+| R7 | The iPhone code cannot be run on a device before cutover without disturbing the live link. | The frame codec is a separate pure-Swift file with unit tests, and the relay runs end-to-end in CI on the macOS runner against a local UDP echo server (cellular pinning is relaxed only inside that test). |
+| R8 | The live stack must not be interrupted while building and testing. | All work happens in a separate git worktree on branch `udp-support`; the live `windows\ModemBridge.exe` and `main` are untouched. The new bridge is compiled to a separate file and tested with `--direct` against a fake phone, then with `--mode bridge` on spare ports against the real (old) app, which changes no Windows setting. |
+| R9 | Uplink contention could get worse with QUIC/video over UDP. | Accepted; measured after cutover. `--udp` is a launcher choice, so backing out is closing a window. |
+| R10 | DNS: the LAN's DNS forwarder and the bridge's own DNS forwarder stay TCP-based. | Unchanged in this release. UDP support makes plain UDP DNS from LAN devices work too, but nothing depends on that. |
 
 ## Why
 

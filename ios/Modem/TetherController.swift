@@ -27,9 +27,17 @@ final class TetherController: ObservableObject {
         }
     }
     @Published private(set) var callKeepAlive = LocationKeeper.State.off
+    /// Carry UDP for a PC bridge started with --udp. Inert otherwise.
+    @Published var allowUdp: Bool {
+        didSet {
+            UserDefaults.standard.set(allowUdp, forKey: Self.udpKey)
+            UdpRelaySession.isEnabled = allowUdp
+        }
+    }
 
     private static let backgroundKey = "keepRunningInBackground"
     private static let callsKey = "keepRunningDuringCalls"
+    private static let udpKey = "allowUdp"
     private var server: ProxyServer?
     private let cellularMonitor = NWPathMonitor(requiredInterfaceType: .cellular)
     private let keeper = BackgroundKeeper()
@@ -46,6 +54,8 @@ final class TetherController: ObservableObject {
     init() {
         keepRunningInBackground = UserDefaults.standard.object(forKey: Self.backgroundKey) as? Bool ?? true
         keepRunningDuringCalls = UserDefaults.standard.object(forKey: Self.callsKey) as? Bool ?? true
+        allowUdp = UserDefaults.standard.object(forKey: Self.udpKey) as? Bool ?? true
+        UdpRelaySession.isEnabled = allowUdp
         locationKeeper.onState = { [weak self] state in
             Task { @MainActor [weak self] in self?.applyCallKeepAlive(state) }
         }
